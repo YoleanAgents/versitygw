@@ -1,0 +1,29 @@
+services:
+  versitygw:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    command:
+      - --access=testuser
+      - --secret=testpassword
+      - --region=us-east-1
+      - --port=:7070
+      - posix
+      - /data
+    volumes:
+      - gw-data:/data
+    ports:
+      - "7070:7070"
+
+  fluentbit:
+    image: ghcr.io/yolean/fluentbit:4cf5281ae2423ec737c8af113eb15759902ba3a6
+    depends_on:
+      - versitygw
+    environment:
+      - AWS_ACCESS_KEY_ID=testuser
+      - AWS_SECRET_ACCESS_KEY=testpassword
+    volumes:
+      - ./fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
+
+volumes:
+  gw-data:
