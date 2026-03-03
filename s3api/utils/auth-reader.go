@@ -123,35 +123,42 @@ func CheckValidSignature(ctx *fiber.Ctx, auth AuthData, secret, checksum string,
 		return fmt.Errorf("create http request from context: %w", err)
 	}
 
-	signer := v4.NewSigner()
+	// Try with URI path escaping disabled first (S3-standard: AWS CLI, SDK clients).
+	// If that fails, retry with escaping enabled for clients like Fluent Bit
+	// that percent-encode '=' as '%3D' in their SigV4 canonical URI.
+	for _, disableEscaping := range []bool{true, false} {
+		reqCopy := req.Clone(req.Context())
 
-	signErr := signer.SignHTTP(req.Context(),
-		aws.Credentials{
-			AccessKeyID:     auth.Access,
-			SecretAccessKey: secret,
-		},
-		req, checksum, service, auth.Region, tdate, signedHdrs,
-		func(options *v4.SignerOptions) {
-			options.DisableURIPathEscaping = true
-			if debuglogger.IsDebugEnabled() {
-				options.LogSigning = true
-				options.Logger = logging.NewStandardLogger(os.Stderr)
-			}
-		})
-	if signErr != nil {
-		return fmt.Errorf("sign generated http request: %w", err)
+		signer := v4.NewSigner()
+
+		signErr := signer.SignHTTP(reqCopy.Context(),
+			aws.Credentials{
+				AccessKeyID:     auth.Access,
+				SecretAccessKey: secret,
+			},
+			reqCopy, checksum, service, auth.Region, tdate, signedHdrs,
+			func(options *v4.SignerOptions) {
+				options.DisableURIPathEscaping = disableEscaping
+				if debuglogger.IsDebugEnabled() {
+					options.LogSigning = true
+					options.Logger = logging.NewStandardLogger(os.Stderr)
+				}
+			})
+		if signErr != nil {
+			return fmt.Errorf("sign generated http request: %w", signErr)
+		}
+
+		genAuth, err := ParseAuthorization(reqCopy.Header.Get("Authorization"))
+		if err != nil {
+			return err
+		}
+
+		if auth.Signature == genAuth.Signature {
+			return nil
+		}
 	}
 
-	genAuth, err := ParseAuthorization(req.Header.Get("Authorization"))
-	if err != nil {
-		return err
-	}
-
-	if auth.Signature != genAuth.Signature {
-		return s3err.GetAPIError(s3err.ErrSignatureDoesNotMatch)
-	}
-
-	return nil
+	return s3err.GetAPIError(s3err.ErrSignatureDoesNotMatch)
 }
 
 // AuthData is the parsed authorization data from the header
